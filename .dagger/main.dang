@@ -6,39 +6,40 @@ let owner: String! = user + ":" + group
 let home: String! = "/home/" + user
 
 let registry: String! = "ghcr.io"
-let repo: String! = "frantjc/external-dns-dnsserver-webhook"
 
 """
-Builds and releases external-dns-dnsserver-webhook. Formatting, vetting and
-testing are the checks of the go module that the workspace installs.
+Development tasks for external-dns-dnsserver-webhook: building and releasing.
+Formatting, vetting and testing are the checks of the go module that the
+workspace installs.
 """
-type ExternalDnsDnsserverWebhook {
-  let ws: Workspace!
-
-  new(ws: Workspace!) {
-    self.ws = ws
-    self
-  }
-
+type ExternalDnsDnsserverWebhookDev {
   """
-  The latest release tag, or HEAD when there isn't one.
+  Builds the webhook binary.
   """
-  let latest: GitRef! {
-    # WorkspaceGit can't look up releases, so do so in its full-history .git
-    # directory. Tags move, so skip the lockfile.
-    directory.withDirectory(".git", ws.git.directory).asGit.latest(noLock: true)
+  binary(
+    ws: Workspace!,
+    version: String! = "v0.0.0-unknown",
+    goarch: String! = "",
+    goos: String! = "",
+  ): File! {
+    go(ws, gitignore: true).build(
+      pkg: "./cmd/webhook",
+      ldflags: "-s -w -X main.version=" + version,
+      goos: goos,
+      goarch: goarch,
+    )
   }
 
   """
   The webhook binary in a minimal container, running as an unprivileged user.
   """
-  container: Container! {
+  container(ws: Workspace!, version: String! = "v0.0.0-unknown"): Container! {
     wolfi
       .container
       .withExec(["addgroup", "-S", "-g", gid, group])
       .withExec(["adduser", "-S", "-G", group, "-u", uid, user])
       .withEnvVariable("PATH", home + "/.local/bin:$PATH", expand: true)
-      .withFile(home + "/.local/bin/webhook", binary, expand: true, owner: owner, permissions: 448)
+      .withFile(home + "/.local/bin/webhook", binary(ws, version: version), expand: true, owner: owner, permissions: 448)
       .withExec(["chown", "-R", owner, home])
       .withUser(user)
       .withWorkdir(home)
@@ -48,76 +49,51 @@ type ExternalDnsDnsserverWebhook {
   """
   Builds the container.
   """
-  build: Void @check {
-    container.sync
+  build(ws: Workspace!): Void @check {
+    container(ws).sync
     null
   }
 
   """
-  The version of the source: the latest tag, suffixed with the short HEAD
-  commit when HEAD isn't that tag and with +dirty when there are uncommitted
-  changes.
+  Publishes the container for the latest tag to ghcr.io and creates the tag's
+  GitHub release. The image is tagged with the version without its leading
+  "v" (and without build metadata, which image tags can't contain). A
+  prerelease is tagged only with its version; any other release also with
+  its major.minor, its major and latest. Returns the published references.
   """
-  version: Semver! {
-    let git = ws.git
-
-    # latest falls back to HEAD when there's no release tag.
-    let ref = { latest.ref } rescue { e: Error => "" }
-    let v = "v0.0.0-unknown"
-    if (ref.hasPrefix("refs/tags/")) {
-      v = ref.trimPrefix("refs/tags/")
+  @cache(policy: FunctionCachePolicy.NEVER)
+  release(
+    ws: Workspace!,
+    githubToken: Secret!,
+    githubRepo: String! = "",
+  ): [String!]! {
+    let parts = githubRepo.split("/", limit: 2)
+    if (parts.length != 2) {
+      raise `expected org/repo format, got "${githubRepo}"`
     }
 
-    let suffix = {
-      let head = git.head.commit
-      if (head != latest.commit) "-" + head.truncate(7) else ""
-    } rescue {
-      e: Error => ""
-    }
-    v += suffix
+    let src = ws.directory(".", gitignore: true)
+    let tag = src.asGit.latest.ref.trimPrefix("refs/tags/")
 
-    let clean = { git.uncommitted.isEmpty } rescue { e: Error => true }
-    if (!clean) {
-      v += "+dirty"
-    }
+    let image = container(ws, version: tag)
+      .withRegistryAuth(registry, "x-access-token", githubToken)
 
-    Semver(v)
-  }
-
-  """
-  The webhook binary.
-  """
-  binary: File! {
-    go(ws, gitignore: true)
-      .build(pkg: "./cmd/webhook", ldflags: "-s -w -X main.version=" + version.original)
-  }
-
-  """
-  Releases HEAD, which must be a clean checkout of the latest release tag:
-  publishes the container to ghcr.io/frantjc/external-dns-dnsserver-webhook
-  and creates the tag's GitHub release. A prerelease is tagged only with its
-  version; any other release also with its major.minor, its major and latest.
-  Returns the published references.
-  """
-  ship(githubToken: Secret!): [String!]! {
-    let v = version
-    let raw = v.original
-    # latest is HEAD when there's no release tag, hence the unknown check.
-    if (ws.git.head.commit != latest.commit or raw.hasPrefix("v0.0.0-unknown") or raw.hasSuffix("+dirty")) {
-      raise `HEAD is not a clean checkout of a release tag: ${raw}`
-    }
-
+    let v = SemVer(tag)
     # Image tags can't contain build metadata.
-    let tag = v.string.split("+", limit: 2)[0] ?? ""
-    let prerelease = v.prerelease != ""
-    let tags = if (prerelease) [tag] else [tag, `${v.major}.${v.minor}`, v.major, "latest"]
+    let version = v.withBuild(null).string
+    let tags = if (v.isPrerelease) {
+      [version]
+    } else {
+      [version, `${v.major}.${v.minor}`, `${v.major}`, "latest"]
+    }
 
-    let image = container.withRegistryAuth(registry, "x-access-token", githubToken)
-    let refs = tags.map { t => image.publish(`${registry}/${repo}:${t}`) }
+    let refs = tags.map { t =>
+      image.publish(`${registry}/${githubRepo}:${t}`)
+    }
 
     gh(githubToken)
-      .release(repo: repo, tag: raw)
-      .create(generateNotes: true, latest: !prerelease, prerelease: prerelease)
+      .release(githubRepo, tag)
+      .create(generateNotes: true, latest: !v.isPrerelease, prerelease: v.isPrerelease)
 
     refs
   }

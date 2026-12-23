@@ -1,6 +1,5 @@
-[tools]
-go = "1.27.3"
-dagger = "0.21.11"
+min_version = "2026.12.9"
 
-[env]
-DAGGER_X_RELEASE = "v1.0.0-beta.26"
+[tools]
+dagger = "1.0.0"
+go = "1.27.5"
