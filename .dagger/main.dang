@@ -59,14 +59,14 @@ type ExternalDnsDnsserverWebhookDev {
   GitHub release. The image is tagged with the version without its leading
   "v" (and without build metadata, which image tags can't contain). A
   prerelease is tagged only with its version; any other release also with
-  its major.minor, its major and latest. Returns the published references.
+  its major.minor, its major and latest.
   """
   @cache(policy: FunctionCachePolicy.NEVER)
   release(
     ws: Workspace!,
     githubToken: Secret!,
     githubRepo: String! = "",
-  ): [String!]! {
+  ): Void {
     let parts = githubRepo.split("/", limit: 2)
     if (parts.length != 2) {
       raise `expected org/repo format, got "${githubRepo}"`
@@ -87,7 +87,7 @@ type ExternalDnsDnsserverWebhookDev {
       [version, `${v.major}.${v.minor}`, `${v.major}`, "latest"]
     }
 
-    let refs = tags.map { t =>
+    tags.each { t =>
       image.publish(`${registry}/${githubRepo}:${t}`)
     }
 
@@ -95,6 +95,6 @@ type ExternalDnsDnsserverWebhookDev {
       .release(githubRepo, tag)
       .create(generateNotes: true, latest: !v.isPrerelease, prerelease: v.isPrerelease)
 
-    refs
+    null
   }
 }
