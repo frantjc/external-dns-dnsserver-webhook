@@ -1,4 +1,4 @@
-# external-dns-dnsserver-webhook docs
+# external-dns-dnsserver-webhook
 
 external-dns-dnsserver-webhook is an [external-dns](https://github.com/kubernetes-sigs/external-dns) webhook provider that configures an in-process DNS server with DNS entries rather than configuring some third party DNS provider. This makes a Kubernetes cluster expose a DNS server that advertises the DNS of its own resources.
 
@@ -6,6 +6,10 @@ external-dns-dnsserver-webhook is an [external-dns](https://github.com/kubernete
 - [Flags](#flags): every flag of the webhook.
 
 ## Flags
+
+These are the flags of `webhook` in its image, and so their defaults are those of the image.
+
+<!-- webhook --help -->
 
 ```
 Usage:
@@ -26,3 +30,5 @@ Flags:
   -v, --verbose count          More verbose logging
       --version[=true|false]   Version for webhook
 ```
+
+<!-- /webhook --help -->
